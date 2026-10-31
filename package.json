@@ -1,6 +1,6 @@
 {
   "name": "@xiaoshihou514/shushu",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Bilibili 搜索 / 视频信息 / 下载命令工具（叔叔）",
   "type": "module",
   "bin": {
