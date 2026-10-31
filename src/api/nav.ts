@@ -24,12 +24,13 @@ export function takeFilename(url: string): string | undefined {
 
 /** 拉取登录态与 WBI keys。未登录或 keys 缺失时 `wbiImg` 为 undefined。 */
 export async function fetchNav(http: BiliHttp): Promise<NavData> {
+  // 未登录时 nav 返回 code=-101，但 data 里仍有 wbi_img，签名必须用这份数据。
   const data = await http.getJson<{
     isLogin?: boolean;
     mid?: number;
     uname?: string;
     wbi_img?: { img_url: string; sub_url: string };
-  }>("/x/web-interface/nav");
+  }>("/x/web-interface/nav", {}, { allowCodes: [-101] });
   const wbiImg =
     data.wbi_img !== undefined
       ? {

@@ -7,6 +7,7 @@ var DEFAULT_TIMEOUT_MS = 3e4;
 var DEFAULT_RETRIES = 3;
 var DEFAULT_REQUEST_INTERVAL_MS = 200;
 var BACKOFF_BASE_MS = 300;
+var SPI_URL = "https://api.bilibili.com/x/frontend/finger/spi";
 var BiliError = class extends Error {
   code;
   constructor(code, message) {
@@ -18,25 +19,78 @@ var BiliError = class extends Error {
 function isTransientStatus(status) {
   return status >= 500 || status === 429;
 }
+function plainHeaders(headers) {
+  if (headers === void 0) return {};
+  if (headers instanceof Headers) return Object.fromEntries(headers.entries());
+  if (Array.isArray(headers)) return Object.fromEntries(headers);
+  return headers;
+}
 var BiliHttp = class {
   sessdata;
   retries;
   requestIntervalMs;
   timeoutMs;
   #lastRequestAt = 0;
+  #identity;
+  #identityInflight;
   constructor(options = {}) {
     this.sessdata = options.sessdata ?? "";
     this.retries = options.retries ?? DEFAULT_RETRIES;
     this.requestIntervalMs = options.requestIntervalMs ?? DEFAULT_REQUEST_INTERVAL_MS;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
-  /** 生成带基础头的请求头：UA、Referer、可选 SESSDATA cookie。 */
-  headers() {
+  /**
+   * 领取并缓存匿名设备标识。并发调用共用同一次请求。
+   * 领取失败不缓存，下次调用重试。
+   */
+  async identity() {
+    if (this.#identity !== void 0) return this.#identity;
+    if (this.#identityInflight === void 0) {
+      this.#identityInflight = this.fetchIdentity().finally(() => {
+        this.#identityInflight = void 0;
+      });
+    }
+    return this.#identityInflight;
+  }
+  /** 丢弃当前标识，供 412 后重新领取。 */
+  invalidateIdentity() {
+    this.#identity = void 0;
+  }
+  /** 向 finger/spi 领取 buvid3 / buvid4。 */
+  async fetchIdentity() {
+    const response = await this.request(SPI_URL, {}, { skipIdentity: true });
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new BiliError(response.status, `\u9886\u53D6\u8BBE\u5907\u6807\u8BC6\u5931\u8D25 HTTP ${response.status}: ${text.slice(0, 120)}`);
+    }
+    const body = await response.json();
+    const buvid3 = body.data?.b_3;
+    const buvid4 = body.data?.b_4;
+    if (body.code !== 0 || buvid3 === void 0 || buvid4 === void 0 || buvid3 === "" || buvid4 === "") {
+      throw new BiliError(body.code, body.message || "\u8BBE\u5907\u6807\u8BC6\u54CD\u5E94\u7F3A\u5C11 buvid");
+    }
+    const identity = {
+      buvid3,
+      buvid4,
+      bNut: String(Math.floor(Date.now() / 1e3))
+    };
+    this.#identity = identity;
+    return identity;
+  }
+  /** 生成带基础头的请求头：UA、Referer、buvid，以及可选 SESSDATA。 */
+  async headers(options = {}) {
     const headers = {
       "user-agent": USER_AGENT,
-      referer: REFERRER
+      referer: REFERRER,
+      accept: "application/json, text/plain, */*"
     };
-    if (this.sessdata !== "") headers.cookie = `SESSDATA=${this.sessdata}`;
+    const cookies = [];
+    if (!options.skipIdentity) {
+      const identity = await this.identity();
+      cookies.push(`buvid3=${identity.buvid3}`, `buvid4=${identity.buvid4}`, `b_nut=${identity.bNut}`);
+    }
+    if (this.sessdata !== "") cookies.push(`SESSDATA=${this.sessdata}`);
+    if (cookies.length > 0) headers.cookie = cookies.join("; ");
     return headers;
   }
   /** 请求间隔限速：保证相邻请求至少间隔 `requestIntervalMs`。 */
@@ -49,14 +103,16 @@ var BiliHttp = class {
   }
   /**
    * 带重试的一次请求。瞬态错误（网络异常 / 5xx / 429）指数退避重试，
-   * 4xx 与 BiliResp 业务错误不重试。
+   * 4xx 与 BiliResp 业务错误不重试。412 视为设备标识失效，刷新 buvid 后再试一次。
    *
    * @param url - 完整 URL。
    * @param init - fetch init（超时由内部 AbortSignal 兜底）。
+   * @param options - 内部开关（领取 buvid 时跳过自身，避免递归）。
    * @returns 最终响应。
    */
-  async request(url, init = {}) {
+  async request(url, init = {}, options = {}) {
     let attempt = 0;
+    let refreshed = options.refreshed ?? false;
     while (true) {
       await this.pace();
       const controller = new AbortController();
@@ -64,9 +120,15 @@ var BiliHttp = class {
       try {
         const response = await fetch(url, {
           ...init,
-          headers: { ...this.headers(), ...init.headers },
+          headers: { ...await this.headers(options), ...plainHeaders(init.headers) },
           signal: init.signal ?? controller.signal
         });
+        if (response.status === 412 && !options.skipIdentity && !refreshed) {
+          await response.body?.cancel();
+          this.invalidateIdentity();
+          refreshed = true;
+          continue;
+        }
         if (!isTransientStatus(response.status) || attempt >= this.retries) {
           return response;
         }
@@ -86,9 +148,10 @@ var BiliHttp = class {
    *
    * @param path - 端点路径（如 `/x/web-interface/view`）或完整 URL。
    * @param params - 查询参数（可为空；WBI 签名由调用方预先附加）。
+   * @param options - `allowCodes` 里的业务码在带 `data` 时也视为成功（未登录的 nav 会返回 -101）。
    * @returns `BiliResp.data`（调用方按端点类型断言）。
    */
-  async getJson(path, params = {}) {
+  async getJson(path, params = {}, options = {}) {
     const url = /^https?:\/\//.test(path) ? new URL(path) : new URL(`https://api.bilibili.com${path}`);
     for (const [key, value] of Object.entries(params)) {
       if (value !== "") url.searchParams.set(key, value);
@@ -99,7 +162,8 @@ var BiliHttp = class {
       throw new BiliError(response.status, `HTTP ${response.status}: ${text.slice(0, 200)}`);
     }
     const body = await response.json();
-    if (body.code !== 0) {
+    const allowed = body.code === 0 || (options.allowCodes?.includes(body.code) ?? false);
+    if (!allowed) {
       throw new BiliError(body.code, body.message || "\u672A\u77E5\u9519\u8BEF");
     }
     if (body.data === void 0) {
@@ -134,7 +198,7 @@ function takeFilename(url) {
   return afterSlash.slice(0, dotIndex);
 }
 async function fetchNav(http) {
-  const data = await http.getJson("/x/web-interface/nav");
+  const data = await http.getJson("/x/web-interface/nav", {}, { allowCodes: [-101] });
   const wbiImg = data.wbi_img !== void 0 ? {
     imgUrl: data.wbi_img.img_url,
     subUrl: data.wbi_img.sub_url
