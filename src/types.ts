@@ -153,11 +153,15 @@ export interface SearchResults {
   }>;
 }
 
-/** playurl 的 dash 结构（只保留音频相关字段）。 */
+/**
+ * playurl 的 dash 结构（只保留音频相关字段）。
+ * 未登录等情况下 `dolby.audio` / `flac.audio` 字段存在但值为 null（并非缺省），
+ * 取用前必须同时排除 undefined 与 null。
+ */
 export interface Dash {
   audio?: Array<MediaInDash>;
-  dolby?: { audio?: Array<MediaInDash> };
-  flac?: { audio?: MediaInDash };
+  dolby?: { audio?: Array<MediaInDash> | null };
+  flac?: { audio?: MediaInDash | null };
 }
 
 /** dash 单条媒体流。 */

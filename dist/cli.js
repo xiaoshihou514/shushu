@@ -367,12 +367,13 @@ function collectAudioCandidates(dash) {
       bandwidth: media.bandwidth
     });
   }
-  if (dash.flac?.audio !== void 0) {
+  const flac = dash.flac?.audio;
+  if (flac != null) {
     candidates.push({
-      id: dash.flac.audio.id,
-      baseUrl: dash.flac.audio.base_url,
-      backupUrls: dash.flac.audio.backup_url ?? [],
-      bandwidth: dash.flac.audio.bandwidth
+      id: flac.id,
+      baseUrl: flac.base_url,
+      backupUrls: flac.backup_url ?? [],
+      bandwidth: flac.bandwidth
     });
   }
   return candidates;
@@ -401,7 +402,7 @@ function pickByPriority(candidates, priority) {
 }
 async function fetchAudioStream(http, getWbiKeys, kind, ids, desired) {
   const data = await fetchPlayUrlData(http, getWbiKeys, kind, ids);
-  if (data.dash === void 0) {
+  if (data.dash == null) {
     return null;
   }
   return selectAudio(data.dash, desired);
@@ -415,11 +416,9 @@ async function listAudioFormats(http, getWbiKeys, kind, ids) {
   for (const media of data.dash?.dolby?.audio ?? []) {
     formats.set(media.id, AUDIO_QUALITY[media.id] ?? String(media.id));
   }
-  if (data.dash?.flac?.audio !== void 0) {
-    formats.set(
-      data.dash.flac.audio.id,
-      AUDIO_QUALITY[data.dash.flac.audio.id] ?? String(data.dash.flac.audio.id)
-    );
+  const flac = data.dash?.flac?.audio;
+  if (flac != null) {
+    formats.set(flac.id, AUDIO_QUALITY[flac.id] ?? String(flac.id));
   }
   return [...formats.entries()].map(([id, quality]) => ({ id, quality }));
 }
@@ -830,7 +829,7 @@ function errorMessage(error) {
 }
 async function downloadToFile(http, url, targetPath, signal, onProgress) {
   await mkdir(dirname(targetPath), { recursive: true });
-  const response = await http.request(url, { signal });
+  const response = await http.request(url, { signal, headers: { range: "bytes=0-" } });
   if (!response.ok) {
     throw new BiliError(response.status, `HTTP ${response.status}`);
   }
@@ -1417,12 +1416,19 @@ async function main() {
       }
     }
     await Promise.all(tasks.map((task) => task.settled));
+    let failed = 0;
     for (const task of tasks) {
       const mark = task.state === "done" ? "\u2713" : "\u2717";
       process.stdout.write(`${mark} ${task.title}
    ${task.targetPath}
 `);
+      if (task.state === "error") {
+        failed += 1;
+        process.stderr.write(`   \u9519\u8BEF: ${task.error ?? task.state}
+`);
+      }
     }
+    if (failed > 0) process.exitCode = 1;
     return;
   }
   process.stderr.write(`\u672A\u77E5\u547D\u4EE4\uFF1A${cmd}

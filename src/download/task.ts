@@ -162,7 +162,9 @@ export async function downloadToFile(
   onProgress: (bytesDone: number, bytesTotal: number | undefined) => void,
 ): Promise<void> {
   await mkdir(dirname(targetPath), { recursive: true });
-  const response = await http.request(url, { signal });
+  // B 站 CDN 对不带 Range 的整文件请求会返回 567 拦截页；带 `Range: bytes=0-`
+  // 则正常返回 206 与完整内容（不支持 Range 的源会忽略该头，照常返回 200）。
+  const response = await http.request(url, { signal, headers: { range: "bytes=0-" } });
   if (!response.ok) {
     throw new BiliError(response.status, `HTTP ${response.status}`);
   }

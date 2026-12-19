@@ -61,12 +61,14 @@ function collectAudioCandidates(dash: Dash): Array<{
       bandwidth: media.bandwidth,
     });
   }
-  if (dash.flac?.audio !== undefined) {
+  // 未登录时 flac.audio 为 null（字段存在），只判 undefined 会读到 null.id
+  const flac = dash.flac?.audio;
+  if (flac != null) {
     candidates.push({
-      id: dash.flac.audio.id,
-      baseUrl: dash.flac.audio.base_url,
-      backupUrls: dash.flac.audio.backup_url ?? [],
-      bandwidth: dash.flac.audio.bandwidth,
+      id: flac.id,
+      baseUrl: flac.base_url,
+      backupUrls: flac.backup_url ?? [],
+      bandwidth: flac.bandwidth,
     });
   }
   return candidates;
@@ -128,7 +130,7 @@ export async function fetchAudioStream(
   desired: AudioQualityName,
 ): Promise<SelectedAudio | null> {
   const data = await fetchPlayUrlData(http, getWbiKeys, kind, ids);
-  if (data.dash === undefined) {
+  if (data.dash == null) {
     // 可能无版权/未登录/该视频无音频轨
     return null;
   }
@@ -150,11 +152,9 @@ export async function listAudioFormats(
   for (const media of data.dash?.dolby?.audio ?? []) {
     formats.set(media.id, AUDIO_QUALITY[media.id as keyof typeof AUDIO_QUALITY] ?? String(media.id));
   }
-  if (data.dash?.flac?.audio !== undefined) {
-    formats.set(
-      data.dash.flac.audio.id,
-      AUDIO_QUALITY[data.dash.flac.audio.id as keyof typeof AUDIO_QUALITY] ?? String(data.dash.flac.audio.id),
-    );
+  const flac = data.dash?.flac?.audio;
+  if (flac != null) {
+    formats.set(flac.id, AUDIO_QUALITY[flac.id as keyof typeof AUDIO_QUALITY] ?? String(flac.id));
   }
   return [...formats.entries()].map(([id, quality]) => ({ id, quality }));
 }

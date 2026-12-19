@@ -171,10 +171,17 @@ async function main(): Promise<void> {
     }
     // 前台等待全部下载完成。
     await Promise.all(tasks.map((task) => task.settled));
+    let failed = 0;
     for (const task of tasks) {
       const mark = task.state === "done" ? "✓" : "✗";
       process.stdout.write(`${mark} ${task.title}\n   ${task.targetPath}\n`);
+      if (task.state === "error") {
+        failed += 1;
+        // 失败原因写 stderr，stdout 的两行格式保持不变
+        process.stderr.write(`   错误: ${task.error ?? task.state}\n`);
+      }
     }
+    if (failed > 0) process.exitCode = 1;
     return;
   }
 
